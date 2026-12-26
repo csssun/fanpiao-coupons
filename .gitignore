@@ -1,0 +1,13 @@
+.local/
+.runtime/
+.env.*
+*.pem
+*.key
+*.tgz
+*.tar.gz
+__pycache__/
+node_modules/
+*.log
+.env
+*.zip
+.DS_Store

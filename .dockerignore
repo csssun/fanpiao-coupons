@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!package.json
+!public/
+!public/**
+!server/
+!server/**
+!test/
+!test/**
+

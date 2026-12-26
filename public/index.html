@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ff4f2e">
+  <meta name="description" content="懒人外卖神器，在本机扫码授权，查看本次美团领券结果。">
+  <title>懒人外卖神器 · 流程演示</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="app.css">
+  <script src="runtime.js"></script>
+  <script src="vendor/qrcode.js" defer></script>
+  <script src="preview.js" defer></script>
+  <script src="mobile.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg aria-hidden="true" class="sprite" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="bag" viewBox="0 0 24 24"><path d="M5 8h14l2 12H3Z"/><path d="M8 9V6a4 4 0 0 1 8 0v3m-7 4v.5m6-.5v.5M10 16q2 2 4 0"/></symbol>
+    <symbol id="ticket" viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v3a2 2 0 1 0 0 4v3a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-3a2 2 0 0 0 0-4V7a2 2 0 0 1 2-2Z"/><path d="M15.5 5v2m0 4v2m0 4v2M6.5 10l2.2 2.4L11 10m-4.1 3h3.8m-1.9-.5V15"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4.5 5L19 7"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="m12 2 8 3v6q0 7-8 11-8-4-8-11V5Z"/><path d="m8.6 11.6 2.5 2.5 4.6-5"/></symbol>
+    <symbol id="hint" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.3"/><path d="M12 16v-4.5M12 7.8V8"/></symbol>
+    <symbol id="rotate" viewBox="0 0 24 24"><path d="M20 5v6h-6M20 11a8.3 8.3 0 1 0-.8 5"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="scan" viewBox="0 0 24 24"><path d="M3 9V5q0-2 2-2h4m6 0h4q2 0 2 2v4m0 6v4q0 2-2 2h-4M9 21H5q-2 0-2-2v-4M3 12h18"/></symbol>
+  </svg>
+  <div class="backdrop" aria-hidden="true"><div class="rays"></div><div class="swoop"></div><div class="swoop other"></div></div>
+  <div class="scene" aria-hidden="true">
+    <i class="foil f1"></i><i class="foil f2"></i><i class="foil f3"></i><i class="foil f4"></i>
+    <i class="star s1"></i><i class="star s2"></i><i class="star s3"></i><i class="star s4"></i>
+    <i class="ring r1"></i><i class="ring r2"></i>
+  </div>
+  <main class="page" id="page">
+    <header class="hero">
+      <div class="eyebrow"><i></i><span>外卖党省钱攻略</span><i></i></div>
+      <h1>懒人<em>外卖神器</em></h1>
+      <div class="benefits"><span><svg class="ic"><use href="#check"/></svg><span id="authBenefit">一次扫码</span></span><b></b><span><svg class="ic"><use href="#check"/></svg>自动领券</span></div>
+      <div class="visual"><img src="assets/food.webp" alt="" width="1408" height="704" fetchpriority="high"><i class="star v1"></i><i class="star v2"></i></div>
+    </header>
+    <section class="card" id="card" aria-label="领券区">
+      <button type="button" class="card-head" id="toggle" aria-expanded="true" aria-controls="bodyPanel">
+        <span class="title-icon"><svg class="ic"><use href="#ticket"/></svg></span>
+        <strong id="heading">一键领取外卖券</strong>
+        <span class="badge" id="badge">待授权</span>
+        <svg class="ic chev"><use href="#chevron"/></svg>
+      </button>
+      <div id="bodyPanel">
+        <section id="welcome">
+          <div class="samples" aria-label="往期券面示例">
+            <div class="sample"><div class="amount"><span>¥</span>20</div><div class="condition"><b>外卖红包</b><span>满40元可用</span></div></div>
+            <div class="sample"><div class="amount"><span>¥</span>14</div><div class="condition"><b>外卖红包</b><span>满30元可用</span></div></div>
+          </div>
+          <div class="sample-caption">以上为往期券面示例，实际优惠以美团发放为准</div>
+          <div class="reason"><svg class="ic"><use href="#hint"/></svg><span><b>怎么领券？</b>点击下方按钮，用美团 App 扫码确认，回到此页即可查看领券结果。</span></div>
+          <button type="button" class="primary" id="claimBtn" disabled><span>立即领取</span><svg class="ic"><use href="#arrow"/></svg></button>
+          <p class="trust" id="trust"><svg class="ic"><use href="#shield"/></svg><span id="trustText">正在连接领券服务</span></p>
+        </section>
+        <div id="content" hidden></div>
+        <p id="notice" role="status" aria-live="polite" hidden></p>
+      </div>
+    </section>
+    <p class="disclosure" id="disclosure"></p>
+    <footer>
+      <nav aria-label="领券帮助"><button id="rules">活动规则</button><i></i><button id="help">常见问题</button><i></i><button id="appearance">经典样式</button><i id="phoneSep" hidden></i><button id="phone" hidden>手机领券</button></nav>
+      <p class="caption" id="caption">个人领券工具 · 非美团官方页面</p>
+    </footer>
+    <div role="status" class="reader" aria-live="polite" id="speak"></div>
+    <noscript>需要在浏览器中启用 JavaScript 才能使用领券功能。</noscript>
+  </main>
+  <dialog id="modal" aria-labelledby="modal-title"><div class="modal-head"><h2 id="modal-title"></h2><button class="x" type="button" aria-label="关闭" id="close"><svg class="ic"><use href="#close"/></svg></button></div><div id="modal-body"></div><button id="understood" class="primary">我知道了</button></dialog>
+</body>
+</html>

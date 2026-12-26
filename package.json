@@ -1,0 +1,14 @@
+{
+  "name": "fanpiao-local-coupons",
+  "private": true,
+  "version": "1.0.0",
+  "description": "外卖饭票 · 本机领券工作台",
+  "engines": { "node": ">=20.12" },
+  "scripts": {
+    "setup": "node server/setup.mjs",
+    "start": "node server/start.mjs",
+    "render": "node server/render.mjs",
+    "demo": "node server/start.mjs --demo",
+    "test": "node --test"
+  }
+}

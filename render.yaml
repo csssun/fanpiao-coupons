@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: fanpiao-coupons
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeployTrigger: "off"
+
