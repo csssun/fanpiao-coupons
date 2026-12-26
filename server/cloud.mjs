@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto';
 import { readFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { LocalAssistant, ClaimError } from './assistant.mjs';
-import { ClaimFlow } from './flow.mjs';
+import { ClaimFlow, shouldPrepare } from './flow.mjs';
 import { personal, web, makeHome } from './paths.mjs';
 import { statics, reply, body } from './site.mjs';
 
@@ -76,11 +76,17 @@ export function createRenderSite(
 ) {
   const sessions = browserSessions(),
     entries = new Map(),
+    retired = new Map(),
     cooldown = new Map();
   let recent = [];
   const root = path.resolve(config.tempRoot);
   if (root === path.parse(root).root || root === web || root.startsWith(web + path.sep))
     throw Error('Unsafe temporary directory.');
+  async function removeVisitor(dir) {
+    if (path.dirname(dir) !== root || !/^visitor-[a-zA-Z0-9]+$/.test(path.basename(dir)))
+      throw Error('Refusing unrelated path');
+    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 120 });
+  }
   function detach(e) {
     if (e.dispose) return e.dispose;
     e.dispose = (async () => {
@@ -88,9 +94,10 @@ export function createRenderSite(
       if (t?.pending) await t.pending.catch(() => {});
       if (e.home) {
         const dir = path.resolve(e.home);
-        if (path.dirname(dir) !== root || !/^visitor-[a-zA-Z0-9]+$/.test(path.basename(dir)))
-          throw Error('Refusing unrelated path');
-        await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 120 });
+        // A helper process can recreate a cache just after its parent exits. Recheck
+        // only paths created by this instance. Never enumerate other visitors' homes.
+        retired.set(dir, now() + 10000);
+        await removeVisitor(dir);
         e.home = null;
       }
     })().catch(() => {
@@ -111,6 +118,11 @@ export function createRenderSite(
       }
     }
     for (const [k, v] of cooldown) if (v <= time) cooldown.delete(k);
+    for (const [dir, due] of retired) {
+      if (due > time) continue;
+      await removeVisitor(dir);
+      retired.delete(dir);
+    }
   }
   async function begin(id, sid, input) {
     if (input.consent !== true) throw new ClaimError('CONFIRM');
@@ -118,16 +130,16 @@ export function createRenderSite(
     if (previous) {
       if (previous.sid !== sid) throw new ClaimError('OTHER', 409);
       if (previous.working) return previous.flow?.status(sid) || { stage: 'preparing' };
-      const last = previous.flow.status(sid);
-      if (!['failed', 'expired', 'idle'].includes(last.stage)) return last;
     }
+    const last = previous?.flow.status(sid);
+    if (!shouldPrepare(last, input)) return last;
     const time = now();
     recent = recent.filter((t) => time - t < 60000);
     if (
       (cooldown.get(id) || 0) > time ||
       recent.length >= 12 ||
-      entries.size >= 220 ||
-      [...entries.values()].filter((e) => e.working || e.home).length >= maxConcurrent
+      (!previous && entries.size >= 220) ||
+      [...entries.values()].filter((e) => e !== previous && (e.working || e.home)).length >= maxConcurrent
     )
       throw stopBusy();
     recent.push(time);
@@ -135,9 +147,15 @@ export function createRenderSite(
     const e = { sid, working: true, flow: null, home: null, dispose: null };
     entries.set(id, e);
     try {
-      if (previous) await detach(previous);
+      if (previous) {
+        // The new entry already owns this browser's slot. No other request can issue or
+        // replace the old attempt while its waiter exits and its private directory is removed.
+        if (last.stage === 'waiting') await previous.flow.reset(sid, last.id);
+        await detach(previous);
+      }
       await mkdir(root, { mode: 0o700, recursive: true });
       e.home = await mkdtemp(path.join(root, 'visitor-'));
+      retired.delete(e.home);
       await makeHome(e.home);
       const p = await factory(e.home);
       const visitor = {
@@ -145,14 +163,15 @@ export function createRenderSite(
         async prepare(signal) {
           const result = await p.prepare(signal);
           // A fresh multi-user session must always receive its OWN interactive login.
-          if (result?.authorized !== false || !result.url) throw new ClaimError('AUTH', 502);
+          if (result?.authorized !== false || !result.url || result.url === last?.url)
+            throw new ClaimError('AUTH', 502);
           return result;
         },
-        wait: (signal) => p.wait(signal),
+        wait: (signal, started) => p.wait(signal, started),
         issue: (signal) => p.issue(signal),
       };
       e.flow = new ClaimFlow(visitor, now);
-      const answer = await e.flow.prepare(sid, input);
+      const answer = await e.flow.prepare(sid, { consent: true });
       if (endStages.has(answer.stage)) await detach(e);
       return answer;
     } catch (error) {
@@ -254,6 +273,8 @@ export function createRenderSite(
       })
     );
     entries.clear();
+    await Promise.all([...retired.keys()].map(removeVisitor));
+    retired.clear();
   }
   return { server, close, sweep };
 }

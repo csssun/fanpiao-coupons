@@ -20,10 +20,11 @@ window.createPreview = () => {
       return save({ stage: 'expired', id: item.id });
     return { ...item, serverNow: Date.now() };
   }
-  return async (op) => {
+  return async (op, data) => {
     if (op === 'prepare-claim') {
       await delay(460);
-      if (item.stage !== 'idle' && item.stage !== 'expired') return state();
+      const renewing = item.stage === 'waiting' && data?.renewId === item.id;
+      if (!renewing && item.stage !== 'idle' && item.stage !== 'expired') return state();
       const id = Date.now().toString(36);
       return save({
         stage: 'waiting',

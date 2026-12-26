@@ -23,39 +23,40 @@
   function toScheme(url) {
     return 'imeituan://www.meituan.com/web?url=' + encodeURIComponent(authTarget(url));
   }
+  function insideMeituan(nav) {
+    return /(?:^|[\s;(])(?:meituan|meituanapp|com\.sankuai\.meituan)(?:[\s/;)\d]|$)/i.test(
+      nav.userAgent || ''
+    );
+  }
   function controller(env) {
     let timer = null,
-      away = false,
-      enabled = false;
+      version = 0;
     function stop() {
-      enabled = false;
+      version++;
       env.clear(timer);
       timer = null;
     }
-    function leave() {
-      away = true;
-      stop();
-    }
-    function launch(url) {
-      const destination = toScheme(url);
-      stop();
-      if (env.hidden()) return;
-      away = false;
-      enabled = true;
+    function launch(url, web = false) {
+      const target = authTarget(url);
+      if (env.hidden() || timer !== null) return false;
+      const id = ++version;
+      // Some mobile browsers remain visible during a successful handoff. A timer can
+      // update the hint, but must never navigate to the same authorization a second time.
       timer = env.set(() => {
-        if (!away && !env.hidden() && enabled) {
-          stop();
-          env.fallback(authTarget(url));
-        }
+        if (version !== id) return;
+        stop();
+        if (!env.hidden()) env.hint();
       }, 2500);
       try {
-        env.visit(destination);
+        env.visit(web || env.inside ? target : toScheme(target));
+        return true;
       } catch {
         stop();
-        env.fallback(authTarget(url));
+        env.hint();
+        return false;
       }
     }
-    return { launch, leave, stop };
+    return { launch, leave: stop, stop };
   }
-  root.FanpiaoMobile = { isMobile, authTarget, toScheme, controller };
+  root.FanpiaoMobile = { isMobile, insideMeituan, authTarget, toScheme, controller };
 })(typeof window === 'undefined' ? globalThis : window);

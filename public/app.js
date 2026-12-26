@@ -9,7 +9,8 @@
   const cloud = window.FP_RUNTIME === 'cloud';
   const demo = window.FP_RUNTIME === 'demo',
     phone = window.FP_RUNTIME === 'phone';
-  const mobile = !demo && (phone || window.FanpiaoMobile.isMobile(navigator));
+  const inside = !demo && window.FanpiaoMobile.insideMeituan(navigator);
+  const mobile = !demo && (phone || inside || window.FanpiaoMobile.isMobile(navigator));
   if (!demo) document.title = '懒人外卖神器 · 一键领券';
   let previewPhone = false;
   if (demo) {
@@ -33,24 +34,15 @@
     clear: (id) => clearTimeout(id),
     hidden: () => document.hidden,
     visit: (url) => location.assign(url),
-    fallback: (url) => {
-      if (current.stage !== 'waiting' || document.hidden || current.expiresAt <= Date.now() + offset)
-        return;
+    inside,
+    hint: () => {
       const note = $('appHint');
-      if (note) note.textContent = '若未自动跳转，请点上方按钮。授权完成后，返回此页继续。';
-      // On browsers blocking the scheme, follow only this attempt’s HTTPS authorization.
-      // Keep a history entry so Back can resume the same attempt, without another launch.
-      if (document.hasFocus() && !$('modal').open) {
-        try {
-          location.assign(url);
-        } catch {}
-      }
+      if (note && current.stage === 'waiting')
+        note.textContent = inside
+          ? '若授权页未打开，请重新获取授权。'
+          : '未打开美团？可再点上方按钮，或使用本次授权链接。';
     },
   });
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) openApp.leave();
-  });
-  window.addEventListener('pagehide', openApp.leave);
   const el = (tag, cls, label) => {
     const a = document.createElement(tag);
     if (cls) a.className = cls;
@@ -104,8 +96,8 @@
   const sid = demo ? '' : tabKey();
   const api = demo
     ? window.createPreview()
-    : async (op, data) => {
-        const controller = new AbortController();
+    : async (op, data, controller = new AbortController()) => {
+        const sentAt = Date.now();
         const timeout = setTimeout(
           () => controller.abort(),
           op === 'issue' || op === 'prepare-claim' ? 55000 : data ? 38000 : 10500
@@ -125,6 +117,12 @@
               code: answer.code || 'REQUEST',
               canCancelWaiting: answer.canCancelWaiting === true,
             });
+          // Do not extend an existing deadline when a suspended tab receives an old reply.
+          if (answer.stage === 'waiting' && Number.isFinite(answer.serverNow)) {
+            const receivedAt = Date.now();
+            const transit = data ? 0 : Math.max(0, receivedAt - sentAt);
+            answer.deadline = receivedAt + answer.expiresAt - answer.serverNow - transit;
+          }
           return answer;
         } finally {
           clearTimeout(timeout);
@@ -133,9 +131,9 @@
   let current = { stage: 'boot' },
     refreshTimer,
     tick,
-    reading = false,
+    reading = null,
     writing = false,
-    offset = 0,
+    resumeTimer,
     classic = false,
     retry = 0,
     revision = 0;
@@ -195,6 +193,7 @@
   }
   function base(title, state, cls = '') {
     openApp.stop();
+    content.classList.remove('check-pending');
     clearInterval(tick);
     clearTimeout(refreshTimer);
     notice();
@@ -269,18 +268,23 @@
     );
     return cv;
   }
+  function live(d) {
+    return (
+      current.stage === 'waiting' &&
+      current.id === d.id &&
+      current.url === d.url &&
+      Date.now() < current.deadline
+    );
+  }
   function countdown() {
-    const rest = Math.max(0, Math.ceil((current.expiresAt - Date.now() - offset) / 1000));
+    if (current.stage !== 'waiting') return;
+    const rest = Math.max(0, Math.ceil((current.deadline - Date.now()) / 1000));
     if ($('remaining'))
       $('remaining').textContent = Math.floor(rest / 60) + ':' + String(rest % 60).padStart(2, '0');
-    if (!rest && current.stage === 'waiting') {
-      clearInterval(tick);
-      openApp.stop();
-      const q = content.querySelector('.qr');
-      if (q) q.replaceChildren();
-      const link = content.querySelector('a.link');
-      if (link) link.remove();
-      refresh();
+    if (!rest) {
+      // Remove all actions and the canvas together, including on restoration from bfcache.
+      loading('正在核对授权状态', '原链接已停止显示，请稍候。');
+      later(100);
     }
   }
   function mobileConsent(d) {
@@ -288,37 +292,40 @@
     const url = window.FanpiaoMobile.authTarget(d.url);
     showIcon('shield');
     subtitle('请在美团 App 确认授权', '完成后回到这个页面，系统会自动继续领券。');
+    const launch = (web = false) => {
+      if (!live(d)) return refresh();
+      openApp.launch(url, web);
+    };
     const invoke = action(
-      '打开美团 App 登录',
-      () => {
-        if (current.id === d.id && current.stage === 'waiting' && d.expiresAt > Date.now() + offset)
-          openApp.launch(url);
-        else refresh();
-      },
+      inside ? '继续美团授权' : '打开美团 App 登录',
+      () => launch(),
       'primary',
       'arrow'
     );
-    const tip = el('p', 'desc app-tip', autoLaunch ? '正在尝试打开美团 App…' : '请点击按钮继续本次授权。');
+    const tip = el('p', 'desc app-tip', autoLaunch ? '正在打开本次美团授权…' : '请点击按钮继续本次授权。');
     tip.id = 'appHint';
-    const fallback = link('使用本次授权链接', url);
-    fallback.className = 'link';
-    content.append(invoke, tip, fallback);
-    fallback.onclick = () => openApp.stop();
+    content.append(invoke, tip);
+    if (!inside) content.append(action('使用本次授权链接', () => launch(true), 'link'));
     const detail = el('details', 'alt-qr');
     detail.ontoggle = () => {
-      if (detail.open) openApp.stop();
+      if (detail.open) {
+        openApp.stop();
+        if (!live(d)) return refresh();
+        if (!q.firstChild) {
+          try {
+            q.append(qrCanvas(url));
+          } catch {
+            notice('二维码生成失败，请重新获取授权。');
+          }
+        }
+      }
     };
-    detail.append(el('summary', '', '显示二维码'));
     const q = el('div', 'qr');
-    try {
-      q.append(qrCanvas(url));
-      detail.append(q);
-      content.append(detail);
-    } catch {}
-    if (autoLaunch && !document.hidden && d.expiresAt > Date.now() + offset) {
-      autoLaunch = false;
-      openApp.launch(url);
-    } else autoLaunch = false;
+    detail.append(el('summary', '', '显示二维码'), q);
+    content.append(detail);
+    const launchNow = autoLaunch;
+    autoLaunch = false;
+    if (launchNow && !document.hidden && !$('modal').open && live(d)) launch();
   }
   function waiting(d) {
     if (previewPhone) {
@@ -337,7 +344,7 @@
       );
       const qr = el('div', 'qr');
       try {
-        qr.append(qrCanvas(d.url));
+        qr.append(qrCanvas(demo ? d.url : window.FanpiaoMobile.authTarget(d.url)));
       } catch {
         notice('二维码未能生成，请刷新本页。');
       }
@@ -361,8 +368,28 @@
       content.append(el('p', 'desc', '仅限本人扫描，请勿截图转发。'));
       const direct = link('打开本次美团授权', window.FanpiaoMobile.authTarget(d.url));
       direct.className = 'link';
+      direct.onclick = (event) => {
+        if (!live(d)) {
+          event.preventDefault();
+          refresh();
+        }
+      };
       content.append(direct);
     }
+    const phoneView = mobile || previewPhone;
+    const renew = action(
+      phoneView ? '重新获取授权' : '换一张二维码',
+      () => {
+        if (current.stage === 'waiting' && current.id === d.id && current.url === d.url)
+          send('prepare-claim', false, d.id);
+      },
+      'small-action renew',
+      'rotate'
+    );
+    renew.id = 'renewAuth';
+    const recovery = el('div', 'auth-recovery');
+    recovery.append(el('span', '', phoneView ? '卡住或提示过期？' : '提示链接过期？'), renew);
+    content.append(recovery);
     const row = el('div', 'option-row');
     row.append(
       action('取消领取', () => send('cancel'), 'small-action muted'),
@@ -370,8 +397,8 @@
       action('刷新状态', refresh, 'small-action', 'rotate')
     );
     content.append(row);
-    countdown();
     tick = setInterval(countdown, 1000);
+    countdown();
   }
   function displayList(coupons) {
     const box = el('div', 'vouchers'),
@@ -513,7 +540,7 @@
       content.append(
         action(
           expired ? (mobile ? '重新获取授权' : '重新获取二维码') : '重新尝试',
-          () => send('prepare-claim'),
+          () => send('prepare-claim', false, d.renewId),
           'primary',
           'rotate'
         )
@@ -526,13 +553,21 @@
     refreshTimer = setTimeout(refresh, ms);
   }
   function apply(d) {
-    const same = current.stage === d.stage && current.id === d.id;
+    const same = current.stage === d.stage && current.id === d.id && current.url === d.url;
+    if (d.stage === 'waiting') {
+      d.deadline ??= d.expiresAt;
+      if (same && Number.isFinite(current.deadline)) d.deadline = Math.min(d.deadline, current.deadline);
+      if (!Number.isFinite(d.deadline) || d.deadline <= Date.now()) {
+        autoLaunch = false;
+        return errorState({ stage: 'expired', id: d.id, renewId: d.id });
+      }
+    }
     current = d;
     notice();
     retry = 0;
     if (!['preparing', 'waiting'].includes(d.stage)) autoLaunch = false;
-    if (d.serverNow) offset = d.serverNow - Date.now();
-    if (same && d.stage === 'waiting' && $('remaining') && content.querySelector('canvas, .primary')) {
+    if (same && d.stage === 'waiting' && $('remaining') && $('renewAuth')) {
+      content.classList.remove('check-pending');
       countdown();
       later();
       return;
@@ -570,18 +605,19 @@
   }
   async function refresh() {
     if (reading || writing) return;
-    reading = true;
+    const request = new AbortController();
+    reading = request;
     const start = revision;
     try {
-      const d = await api(current.stage === 'waiting' ? 'auth-status' : 'status');
-      if (!writing && start === revision) apply(d);
+      const d = await api(current.stage === 'waiting' ? 'auth-status' : 'status', undefined, request);
+      if (reading === request && !writing && start === revision) apply(d);
     } catch (e) {
-      if (writing || start !== revision) return;
+      if (reading !== request || writing || start !== revision) return;
       if (['OTHER', 'RELOAD'].includes(e.code)) {
         errorState({ code: e.code, error: e.message, canCancelWaiting: e.canCancelWaiting });
         return;
       }
-      if (++retry <= 3 && current.stage === 'waiting' && current.expiresAt > Date.now() + offset) {
+      if (++retry <= 3 && current.stage === 'waiting' && current.deadline > Date.now()) {
         notice('网络暂时不稳定，正在重连…');
         later(3000);
       } else
@@ -592,12 +628,18 @@
             : '与本机服务的连接已中断，请确认服务正在运行，再查询状态。',
         });
     } finally {
-      reading = false;
+      if (reading === request) reading = null;
     }
   }
-  async function send(op, restart = false) {
-    if (writing) return;
+  function stopReading() {
+    reading?.abort();
+    reading = null;
+    clearTimeout(resumeTimer);
     clearTimeout(refreshTimer);
+  }
+  async function send(op, restart = false, renewId) {
+    if (writing) return;
+    stopReading();
     clearInterval(tick);
     writing = true;
     revision++;
@@ -605,7 +647,15 @@
     if (op === 'prepare-claim') {
       autoLaunch = mobile;
       loading(
-        demo ? (previewPhone ? '正在模拟唤起美团' : '正在生成演示码') : '正在准备领券',
+        renewId
+          ? mobile || previewPhone
+            ? '正在重新获取授权'
+            : '正在更换二维码'
+          : demo
+            ? previewPhone
+              ? '正在模拟唤起美团'
+              : '正在生成演示码'
+            : '正在准备领券',
         demo ? '不需要实际登录。' : cloud ? '正在获取你的专属授权，请稍候。' : '正在检查本机授权，请稍候。'
       );
       showCard();
@@ -624,6 +674,7 @@
       const answer = await api(op, {
         id,
         consent: op === 'prepare-claim',
+        renewId,
         confirmCancel: op === 'cancel-waiting',
       });
       writing = false;
@@ -631,11 +682,21 @@
         current = answer;
         return send('prepare-claim');
       }
+      if (op === 'issue' && answer.stage === 'authorized') {
+        return errorState({ code: 'RESULT', id, error: '未能确认领券结果，请先在美团核对红包卡券。' });
+      }
       apply(answer);
       if (op === 'reauth')
         notice(cloud ? '本次记录已清除，再次领取需要本人授权。' : '已退出本机授权。下次领取需重新扫码。');
     } catch (e) {
       writing = false;
+      autoLaunch = false;
+      if (renewId && ['BUSY', 'STALE'].includes(e.code)) {
+        await refresh();
+        if (current.stage === 'waiting' && e.code === 'BUSY')
+          notice('请稍等几秒再换新授权，当前进度已保留。');
+        return;
+      }
       if (['OTHER', 'STALE', 'RELOAD', 'BUSY', 'LOGOUT'].includes(e.code))
         errorState({ code: e.code, error: e.message, canCancelWaiting: e.canCancelWaiting });
       else {
@@ -675,6 +736,10 @@
           [
             '二维码怎么扫？',
             '电脑端请用本人的美团 App 扫一扫。手机端点击领取后会尝试唤起美团。若浏览器拦截，请点“打开美团 App 登录”。本人确认后回到本页即可。',
+          ],
+          [
+            '授权页卡住或提示链接已过期怎么办？',
+            '返回本页，等系统核对进度。如果仍在等待，点「重新获取授权」或「换一张二维码」。用新的链接或二维码确认即可，无需刷新整个页面。',
           ],
           [
             '为什么没有出现二维码？',
@@ -752,12 +817,30 @@
     $('disclosure').append('点击领取即同意美团 Skill ');
     for (const [t, u] of agreements) $('disclosure').append(link(t, u));
   }
-  function onReturn() {
-    if (['waiting', 'issuing', 'preparing', 'resetting'].includes(current.stage) && !document.hidden)
-      refresh();
+  function onLeave() {
+    openApp.leave();
+    autoLaunch = false;
+    if (current.stage === 'waiting') content.classList.add('check-pending');
+    if (['waiting', 'issuing', 'preparing', 'resetting'].includes(current.stage)) stopReading();
   }
-  document.addEventListener('visibilitychange', onReturn);
+  function onReturn() {
+    if (document.hidden || !['waiting', 'issuing', 'preparing', 'resetting'].includes(current.stage))
+      return;
+    stopReading();
+    openApp.stop();
+    if (current.stage === 'waiting') {
+      if (Date.now() >= current.deadline) countdown();
+      const tip = $('appHint');
+      if (tip) tip.textContent = '正在核对进度。若美团页面卡住或提示过期，可在下方重新获取授权。';
+    }
+    resumeTimer = setTimeout(refresh, 60);
+  }
+  document.addEventListener('visibilitychange', () => (document.hidden ? onLeave() : onReturn()));
+  window.addEventListener('pagehide', onLeave);
+  window.addEventListener('blur', openApp.leave);
   window.addEventListener('pageshow', onReturn);
+  window.addEventListener('focus', onReturn);
+  window.addEventListener('online', onReturn);
   let pairCheck,
     pairRead = 0;
   function pairLabel(mode) {

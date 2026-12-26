@@ -23,7 +23,8 @@ function fake(custom = {}) {
       calls.prepare++;
       return { authorized: false, url: 'https://dpurl.cn/EXAMPLE_ONLY' };
     },
-    wait(signal) {
+    wait(signal, started) {
+      started();
       calls.wait++;
       signal.addEventListener('abort', () => wait.fail(new Error()));
       return wait.promise;
@@ -181,4 +182,93 @@ test('Unexpected errors cannot expose raw data. Explicit logout drops local stat
   assert.equal(calls.logout, 1);
   assert.equal(flow.status('a').stage, 'idle');
   await assert.rejects(flow.reset('a', null, true), { code: 'BUSY' });
+});
+test('No URL from either API until the poller starts, and time spent starting counts', async () => {
+  const boot = deferred(),
+    auth = deferred();
+  const { flow, tick } = fake({
+    wait(signal, started) {
+      boot.done(started);
+      signal.addEventListener('abort', () => auth.fail(Error('cancelled')));
+      return auth.promise;
+    },
+  });
+  const pending = flow.prepare('a', consent);
+  const ready = await boot.promise;
+  const early = flow.status('a');
+  assert.equal(early.stage, 'preparing');
+  assert.equal(early.url, undefined);
+  assert.deepEqual(await flow.prepare('a', consent), early);
+  tick(1500);
+  ready();
+  const current = await pending;
+  assert.equal(current.stage, 'waiting');
+  assert.equal(current.expiresAt - current.serverNow, 298500);
+  await flow.reset('a', current.id);
+});
+test('Never display a link if the poller fails, confirms or times out during startup', async () => {
+  for (const kind of ['failed', 'authorized', 'expired']) {
+    const boot = deferred();
+    const { flow, tick } = fake({
+      wait(signal) {
+        if (kind === 'failed') throw new ClaimError('LOGIN');
+        if (kind === 'authorized') return { authorized: true };
+        boot.done();
+        return new Promise((ok, no) => signal.addEventListener('abort', () => no(Error('aborted'))));
+      },
+    });
+    const pending = flow.prepare('a', consent);
+    if (kind === 'expired') {
+      await boot.promise;
+      tick(300001);
+    }
+    const result = await pending;
+    assert.equal(result.stage, kind);
+    assert.equal(result.url, undefined);
+  }
+});
+test('Renewal stops the old watcher before creating a new one and never logs out or issues', async () => {
+  let serial = 0,
+    active = 0;
+  const { flow, tick, calls } = fake({
+    async prepare() {
+      assert.equal(active, 0);
+      return { url: 'https://dpurl.cn/EXAMPLE_' + ++serial };
+    },
+    wait(signal, started) {
+      active++;
+      started();
+      return new Promise((ok, no) =>
+        signal.addEventListener('abort', () => {
+          active--;
+          no(Error('stop'));
+        })
+      );
+    },
+  });
+  const a = await flow.prepare('a', consent);
+  const renew = { ...consent, renewId: a.id };
+  await assert.rejects(flow.prepare('a', renew), { code: 'BUSY' });
+  tick(3001);
+  await assert.rejects(flow.prepare('b', renew), { code: 'OTHER' });
+  await assert.rejects(flow.prepare('a', { renewId: a.id }), { code: 'CONFIRM' });
+  const b = await flow.prepare('a', renew);
+  assert.equal(b.stage, 'waiting');
+  assert.notEqual(a.id, b.id);
+  assert.notEqual(a.url, b.url);
+  assert.equal(active, 1);
+  await assert.rejects(flow.prepare('a', renew), { code: 'STALE' });
+  await assert.rejects(flow.issue('a', a.id), { code: 'STALE' });
+  assert.equal(calls.logout + calls.issue, 0);
+  await flow.reset('a', b.id);
+  assert.equal(active, 0);
+});
+test('An upstream response containing the old URL is never displayed as a new link', async () => {
+  const { flow, tick, calls } = fake();
+  const first = await flow.prepare('a', consent);
+  tick(3001);
+  const retry = await flow.prepare('a', { ...consent, renewId: first.id });
+  assert.equal(retry.code, 'AUTH');
+  assert.equal(retry.url, undefined);
+  assert.equal(calls.wait, 1);
 });

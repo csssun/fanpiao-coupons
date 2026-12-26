@@ -1,6 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { ClaimError } from './assistant.mjs';
 
+// Replacing a displayed link is conditional on the exact browser attempt. A confirmation
+// already received by the server always wins over a simultaneous request to replace it.
+export function shouldPrepare(last, input) {
+  if (input?.consent !== true) throw new ClaimError('CONFIRM');
+  if (input.renewId !== undefined) {
+    if (!last?.id || last.id !== input.renewId) throw new ClaimError('STALE', 409);
+    return (
+      last.stage === 'waiting' ||
+      last.stage === 'expired' ||
+      (last.stage === 'failed' && last.code === 'LOGIN')
+    );
+  }
+  return !last || ['idle', 'failed', 'expired'].includes(last.stage);
+}
+
 // One local OS user, one active authorization. No session database shared between people.
 export class ClaimFlow {
   constructor(provider, now = () => Date.now()) {
@@ -14,7 +29,7 @@ export class ClaimFlow {
   cleanup() {
     const t = this.active;
     if (!t) return;
-    if ((t.stage === 'waiting' || t.stage === 'authorized') && this.now() >= t.expiresAt) {
+    if (['preparing', 'waiting', 'authorized'].includes(t.stage) && this.now() >= t.expiresAt) {
       t.stage = 'expired';
       delete t.url;
       t.controller.abort();
@@ -51,40 +66,56 @@ export class ClaimFlow {
     if (error.code === 'RESULT') this.quietUntil = this.now() + 30000;
   }
   async prepare(owner, input) {
-    if (input?.consent !== true) throw new ClaimError('CONFIRM');
-    const old = this.owned(owner);
-    if (old && !['failed', 'expired'].includes(old.stage)) return this.status(owner);
+    const last = this.status(owner);
+    if (!shouldPrepare(last, input)) return last;
     if (this.now() < Math.max(this.nextTry, this.quietUntil)) throw new ClaimError('BUSY', 429);
     this.nextTry = this.now() + 2500;
+    const old = this.active;
     const t = { owner, id: randomUUID(), stage: 'preparing', controller: new AbortController() };
     this.active = t;
     try {
+      if (old?.pending) {
+        old.controller.abort();
+        delete old.url;
+        await old.pending;
+        if (this.active !== t) throw new ClaimError('CANCELLED');
+      }
       const p = await this.provider.prepare(t.controller.signal);
       if (this.active !== t || t.controller.signal.aborted) throw new ClaimError('CANCELLED');
       t.expiresAt = this.now() + this.provider.ttl;
       if (p.authorized === true) t.stage = 'authorized';
       else {
-        t.stage = 'waiting';
-        t.url = p.url;
+        if (!p.url || p.url === last.url) throw new ClaimError('AUTH', 502);
         if (Number.isFinite(p.expiresAt) && p.expiresAt > 0)
           t.expiresAt = Math.min(t.expiresAt, p.expiresAt);
         if (t.expiresAt <= this.now()) {
           this.cleanup();
           return this.status(owner);
         }
-        // Exactly one long-running native wait. HTTP status checks do not start extra polls.
-        t.pending = this.wait(t);
+        // Keep all status readers in 'preparing' while the single native waiter starts.
+        let started;
+        const startup = new Promise((resolve) => {
+          started = resolve;
+        });
+        t.pending = this.wait(t, started);
+        await Promise.race([startup, t.pending]);
+        this.cleanup();
+        if (this.active === t && t.stage === 'preparing' && !t.controller.signal.aborted) {
+          t.url = p.url;
+          t.stage = 'waiting';
+        }
       }
     } catch (e) {
       this.fail(t, e);
     }
     return this.status(owner);
   }
-  async wait(t) {
+  async wait(t, started) {
     try {
-      const answer = await this.provider.wait(t.controller.signal);
+      const answer = await this.provider.wait(t.controller.signal, started);
       this.cleanup();
-      if (this.active !== t || t.controller.signal.aborted || t.stage !== 'waiting') return;
+      if (this.active !== t || t.controller.signal.aborted || !['preparing', 'waiting'].includes(t.stage))
+        return;
       if (answer?.authorized !== true) throw new ClaimError('LOGIN', 403);
       t.stage = 'authorized';
       delete t.url;

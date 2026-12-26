@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import '../public/mobile.js';
 import { checkedLink } from '../server/assistant.mjs';
-const { isMobile, toScheme, authTarget, controller } = globalThis.FanpiaoMobile;
+const { isMobile, insideMeituan, toScheme, authTarget, controller } = globalThis.FanpiaoMobile;
 const example = 'https://dpurl.cn/EXAMPLE_ONLY';
 
 test('Android, iOS, iPad and desktop detection', () => {
@@ -42,8 +42,8 @@ test('Both sides refuse foreign origins, unrelated paths, untrusted schemes and 
     assert.throws(() => checkedLink(raw));
   }
 });
-function mobile(throws = false) {
-  const ctx = { timers: new Set(), hidden: false, visits: [], targets: [] };
+function mobile(throws = false, inside = false) {
+  const ctx = { timers: new Set(), hidden: false, visits: [], hints: 0 };
   ctx.app = controller({
     set(fn, ms) {
       assert.equal(ms, 2500);
@@ -58,23 +58,43 @@ function mobile(throws = false) {
       ctx.visits.push(url);
       if (throws) throw Error('blocked');
     },
-    fallback(url) {
-      ctx.targets.push(url);
+    inside,
+    hint() {
+      ctx.hints++;
     },
   });
   ctx.elapse = () => [...ctx.timers].forEach((fn) => fn());
   return ctx;
 }
-test('Visible page tries one specific HTTPS fallback if the scheme is blocked', () => {
+test('Timeout and platform rejection show a hint without opening a second copy', () => {
   for (const immediate of [false, true]) {
     const x = mobile(immediate);
     x.app.launch(example);
+    x.elapse();
+    x.elapse();
     assert.deepEqual(x.visits, [toScheme(example)]);
-    x.elapse();
-    x.elapse();
-    assert.deepEqual(x.targets, [example]);
+    assert.equal(x.hints, 1);
     assert.equal(x.timers.size, 0);
   }
+});
+test('The Meituan browser uses the actual HTTPS grant and never calls itself', () => {
+  for (const userAgent of [
+    'Android Meituan/12.14.2',
+    'iPhone meituan 12.0',
+    'Android;com.sankuai.meituan/12',
+  ])
+    assert.equal(insideMeituan({ userAgent }), true);
+  assert.equal(insideMeituan({ userAgent: 'Mobile Safari' }), false);
+  const x = mobile(false, true);
+  x.app.launch(example);
+  x.elapse();
+  assert.deepEqual(x.visits, [example]);
+});
+test('Explicit web recovery uses only this validated attempt', () => {
+  const x = mobile();
+  assert.throws(() => x.app.launch('https://example.org/', true));
+  x.app.launch(example, true);
+  assert.deepEqual(x.visits, [example]);
 });
 test('Going to Meituan and returning cannot cause another launch', () => {
   const x = mobile();
@@ -84,7 +104,7 @@ test('Going to Meituan and returning cannot cause another launch', () => {
   x.hidden = false;
   x.elapse();
   assert.equal(x.visits.length, 1);
-  assert.equal(x.targets.length, 0);
+  assert.equal(x.hints, 0);
   assert.equal(x.timers.size, 0);
 });
 test('Never launch from background. Opening QR, cancel, expiry or completion can cancel a pending redirect', () => {
@@ -96,12 +116,20 @@ test('Never launch from background. Opening QR, cancel, expiry or completion can
   x.app.launch(example);
   x.app.stop();
   x.elapse();
-  assert.equal(x.targets.length, 0);
+  assert.equal(x.hints, 0);
 });
-test('Repeated explicit tap retains only the latest fallback', () => {
+test('Rapid double taps do not replay a URL. Stale timers cannot affect a replacement', () => {
   const x = mobile();
   x.app.launch(example);
+  const old = [...x.timers][0];
+  x.app.launch(example);
+  assert.deepEqual(x.visits, [toScheme(example)]);
+  x.app.stop();
   x.app.launch(example + '2');
+  old();
+  assert.equal(x.hints, 0);
+  assert.equal(x.timers.size, 1);
   x.elapse();
-  assert.deepEqual(x.targets, [example + '2']);
+  assert.deepEqual(x.visits, [toScheme(example), toScheme(example + '2')]);
+  assert.equal(x.hints, 1);
 });

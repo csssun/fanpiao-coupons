@@ -150,7 +150,7 @@ function endProcess(c) {
 }
 
 // Never log the assistant's raw streams. Only the minimum, explicitly selected fields leave here.
-function runCommand(home, action, signal, timeout = 30000) {
+function runCommand(home, action, signal, timeout = 30000, onStarted) {
   if (!commands.has(action) || signal?.aborted) throw new ClaimError('CANCELLED');
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, commandArgs(action), {
@@ -161,6 +161,15 @@ function runCommand(home, action, signal, timeout = 30000) {
       detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
+    let startTimer;
+    // The CLI has no remote readiness event. Allow the spawned poller a short startup
+    // window. If it exits early, its result wins and no stale link is published.
+    if (onStarted)
+      child.once('spawn', () => {
+        startTimer = setTimeout(() => {
+          if (!stopped && !signal?.aborted && child.exitCode === null) onStarted();
+        }, 1500);
+      });
     let body = '',
       stopped = false;
     function stop() {
@@ -177,10 +186,12 @@ function runCommand(home, action, signal, timeout = 30000) {
       else if (!stopped) body += chunk;
     });
     child.on('error', () => {
+      clearTimeout(startTimer);
       clearTimeout(timer);
       reject(new ClaimError('SERVICE', 502));
     });
     child.once('close', () => {
+      clearTimeout(startTimer);
       clearTimeout(timer);
       signal?.removeEventListener('abort', stop);
       if (signal?.aborted) return reject(new ClaimError('CANCELLED'));
@@ -237,10 +248,13 @@ export class LocalAssistant {
     await runCommand(this.home, 'get-device-token', signal, 8500);
     const existing = await runCommand(this.home, 'get-token', signal, 8500);
     if (existing.authorized) return existing;
-    return runCommand(this.home, 'auth-get-code', signal);
+    const deadline = Date.now() + this.ttl;
+    const link = await runCommand(this.home, 'auth-get-code', signal);
+    if (!link.authorized) link.expiresAt = Math.min(link.expiresAt ?? deadline, deadline);
+    return link;
   }
-  async wait(signal) {
-    return runCommand(this.home, 'auth-poll-token', signal, this.ttl + 2000);
+  async wait(signal, onStarted) {
+    return runCommand(this.home, 'auth-poll-token', signal, this.ttl + 2000, onStarted);
   }
   async issue(signal) {
     return runCommand(this.home, 'issue', signal, 45000);

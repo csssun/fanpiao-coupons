@@ -35,7 +35,8 @@ async function start(t, init = {}) {
           ? { authorized: true }
           : { authorized: false, url: 'https://dpurl.cn/SIMULATED_ONLY_' + n };
       },
-      wait(signal) {
+      wait(signal, started) {
+        started();
         return new Promise((ok, no) => {
           release[n] = () => ok({ authorized: true });
           signal.addEventListener('abort', () => no(Error('cancelled')));
@@ -226,4 +227,59 @@ test('Only two active preparations on the smallest instance, a slot is freed on 
   assert.equal((await c.call('prepare-claim', agree)).status, 429);
   await b.call('cancel', { id: second.value.id });
   assert.equal((await c.call('prepare-claim', agree)).value.stage, 'waiting');
+});
+test('Reissue only the pending visitor QR even at capacity. Late old callbacks cannot affect the new one', async (t) => {
+  const { browser, advance, homes, tmp, release, count } = await start(t);
+  const a = await browser(),
+    b = await browser();
+  const first = (await a.call('prepare-claim', agree)).value;
+  const other = (await b.call('prepare-claim', agree)).value;
+  const renew = { ...agree, renewId: first.id };
+  assert.equal((await a.call('prepare-claim', renew)).status, 429);
+  assert.equal((await a.call('auth-status')).value.url, first.url);
+  await advance(3001);
+  assert.equal((await b.call('prepare-claim', renew)).status, 409);
+  assert.equal((await a.call('prepare-claim', { renewId: first.id })).status, 400);
+  const second = (await a.call('prepare-claim', renew)).value;
+  assert.equal(second.stage, 'waiting');
+  assert.notEqual(first.url, second.url);
+  assert.notEqual(second.id, first.id);
+  assert.equal(existsSync(homes[0]), false);
+  assert.equal((await readdir(tmp)).length, 2);
+  release[0]();
+  assert.equal((await a.call('prepare-claim', renew)).status, 409);
+  assert.equal((await a.call('issue', { id: first.id })).status, 409);
+  assert.equal((await a.call('cancel', { id: first.id })).status, 409);
+  assert.equal((await a.call('auth-status')).value.url, second.url);
+  assert.equal((await b.call('auth-status')).value.url, other.url);
+  assert.deepEqual(count, [0, 0, 0]);
+  release[2]();
+  assert.equal((await a.call('issue', { id: second.id })).value.stage, 'done');
+  assert.deepEqual(count, [0, 0, 1]);
+});
+test('A renewal cannot undo an authorization that has already arrived or issue twice', async (t) => {
+  const { browser, homes, release, count } = await start(t);
+  const a = await browser();
+  const first = (await a.call('prepare-claim', agree)).value;
+  release[0]();
+  const renew = { ...agree, renewId: first.id };
+  assert.equal((await a.call('prepare-claim', renew)).value.stage, 'authorized');
+  assert.equal((await a.call('issue', { id: first.id })).value.stage, 'done');
+  assert.equal((await a.call('prepare-claim', renew)).value.stage, 'done');
+  assert.deepEqual(count, [1]);
+  assert.equal(homes.length, 1);
+});
+test('Late helper cache is cleaned up without removing the new visitor or unrelated files', async (t) => {
+  const { browser, advance, homes, tmp } = await start(t);
+  const a = await browser();
+  const first = (await a.call('prepare-claim', agree)).value;
+  await advance(3200);
+  await a.call('prepare-claim', { ...agree, renewId: first.id });
+  await mkdir(homes[0]);
+  const keep = path.join(tmp, 'visitor-unrelated');
+  await mkdir(keep);
+  await advance(11000);
+  assert.equal(existsSync(homes[0]), false);
+  assert.equal(existsSync(homes[1]), true);
+  assert.equal(existsSync(keep), true);
 });

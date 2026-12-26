@@ -13,7 +13,8 @@ const stub = {
   async prepare() {
     return { authorized: false, url: 'https://dpurl.cn/EXAMPLE_ONLY', token: 'SENSITIVE_EXAMPLE' };
   },
-  wait(signal) {
+  wait(signal, started) {
+    started();
     return new Promise((ok, no) => signal.addEventListener('abort', () => no(Error('cancelled'))));
   },
   async issue() {

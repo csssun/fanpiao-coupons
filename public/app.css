@@ -739,6 +739,11 @@ footer i {
   display: block;
   image-rendering: pixelated;
 }
+#content.check-pending .qr canvas,
+#content.check-pending .link,
+#content.check-pending .primary {
+  visibility: hidden;
+}
 .clock {
   font-family: inherit;
   font-size: 13px;
@@ -1295,6 +1300,22 @@ body.classic .backdrop {
 }
 .app-tip {
   margin-top: 13px;
+}
+.auth-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  margin: 8px auto 0;
+  padding: 1px 5px;
+  font-size: 13px;
+  color: #825139;
+  background: #fff5eb;
+  border-radius: 12px;
+}
+.auth-recovery .renew {
+  padding: 8px 4px;
+  margin: 0;
 }
 .alt-qr {
   margin: 8px 0 16px;
